@@ -1,0 +1,6 @@
+OpenDartReader
+python-dotenv
+pandas
+openai
+anthropic
+google-cloud-firestore
