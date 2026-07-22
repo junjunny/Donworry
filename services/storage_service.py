@@ -31,6 +31,20 @@ _NEWS_KEYWORD_RULES: tuple[tuple[str, str], ...] = (
     ("소송", "소송"),
 )
 
+# 패턴태그별 규칙 ID. dataset.json의 "패턴태그" 각 항목에 "ruleId"로 그대로 붙는다.
+RULE_IDS: dict[str, str] = {
+    "자금조달반복형": "FUNDING_REPEAT_V1",
+    "경영진리스크형": "MANAGEMENT_RISK_V1",
+    "회계부실형": "AUDIT_OPINION_V1",
+    "부정행위형": "MISCONDUCT_V1",
+    "실적급락형": "EARNINGS_DECLINE_V1",
+}
+
+# 감사의견에 이 문자열 중 하나라도 포함되면 회계부실형으로 본다.
+# 실제 DART 값은 "적정의견"/"한정의견"/"부적정의견"/"의견거절" 형태이므로
+# 정확히 일치가 아니라 포함(in) 여부로 판단한다.
+_ADVERSE_AUDIT_OPINION_MARKERS: tuple[str, ...] = ("거절", "부적정", "한정")
+
 
 def build_dataset_record(
     ai_result: dict[str, Any],
@@ -55,6 +69,7 @@ def build_dataset_record(
     record["결과발생일"] = reference_date
     record["조사자"] = ""
     record["정기보고서요약"] = _build_periodic_summary(raw_data.get("정기보고서", []))
+    record["패턴태그"] = _build_pattern_tags(disclosures, record["정기보고서요약"])
     record["관찰사항"] = _build_observation(disclosures)
     record["핵심Trigger"] = _build_key_trigger(disclosures)
     record["한줄요약"] = _build_one_line_summary(
@@ -85,6 +100,122 @@ def _build_periodic_summary(periodic_reports: list[dict[str, Any]]) -> list[dict
             }
         )
     return summary
+
+
+def _build_pattern_tags(
+    disclosures: list[dict[str, Any]],
+    periodic_summary: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """LLM 호출 없이 코드 로직만으로 패턴태그를 계산한다.
+
+    각 태그는 {"태그": "", "ruleId": "", "근거": ""} 형태이며, 조건을
+    만족하는 태그만 포함한다 (조건 미달 태그는 아예 넣지 않는다).
+    """
+    tags: list[dict[str, Any]] = []
+
+    funding = _build_funding_repeat_tag(disclosures)
+    if funding is not None:
+        tags.append(funding)
+
+    management = _build_management_risk_tag(disclosures)
+    if management is not None:
+        tags.append(management)
+
+    audit = _build_audit_opinion_tag(periodic_summary)
+    if audit is not None:
+        tags.append(audit)
+
+    misconduct = _build_misconduct_tag(disclosures)
+    if misconduct is not None:
+        tags.append(misconduct)
+
+    earnings = _build_earnings_decline_tag(periodic_summary)
+    if earnings is not None:
+        tags.append(earnings)
+
+    return tags
+
+
+def _make_tag(tag_name: str, evidence: str) -> dict[str, Any]:
+    return {"태그": tag_name, "ruleId": RULE_IDS[tag_name], "근거": evidence}
+
+
+def _tally_matching_types(disclosures: list[dict[str, Any]], markers: tuple[str, ...]) -> dict[str, int]:
+    """공시흐름 중 marker 키워드를 하나라도 포함하는 "유형" 값별 개수를 센다.
+
+    "유형"이 "횡령ㆍ배임"처럼 여러 카테고리를 합쳐 표기된 경우에도 그
+    문자열을 그대로 하나의 키로 집계한다 (이중 집계 방지). 첫 등장 순서를
+    유지한다.
+    """
+    counts: Counter[str] = Counter()
+    for item in disclosures:
+        type_value = str(item.get("유형", ""))
+        if type_value and any(marker in type_value for marker in markers):
+            counts[type_value] += 1
+    return dict(counts)
+
+
+def _build_funding_repeat_tag(disclosures: list[dict[str, Any]]) -> dict[str, Any] | None:
+    counts = _tally_matching_types(disclosures, ("CB", "BW", "유상증자"))
+    total = sum(counts.values())
+    if total < 2:
+        return None
+    evidence = ", ".join(f"{type_name} {count}건" for type_name, count in counts.items())
+    return _make_tag("자금조달반복형", evidence)
+
+
+def _build_management_risk_tag(disclosures: list[dict[str, Any]]) -> dict[str, Any] | None:
+    counts = _tally_matching_types(disclosures, ("대표이사변경", "최대주주변경"))
+    if sum(counts.values()) < 1:
+        return None
+    evidence = ", ".join(f"{type_name} {count}건" for type_name, count in counts.items())
+    return _make_tag("경영진리스크형", evidence)
+
+
+def _build_misconduct_tag(disclosures: list[dict[str, Any]]) -> dict[str, Any] | None:
+    counts = _tally_matching_types(disclosures, ("횡령", "배임"))
+    if sum(counts.values()) < 1:
+        return None
+    evidence = ", ".join(f"{type_name} {count}건" for type_name, count in counts.items())
+    return _make_tag("부정행위형", evidence)
+
+
+def _build_audit_opinion_tag(periodic_summary: list[dict[str, Any]]) -> dict[str, Any] | None:
+    matches = []
+    for report in periodic_summary:
+        opinion = report.get("감사의견")
+        if opinion and any(marker in opinion for marker in _ADVERSE_AUDIT_OPINION_MARKERS):
+            matches.append(f"{report.get('보고서명', '')} 감사의견: {opinion}")
+    if not matches:
+        return None
+    return _make_tag("회계부실형", "; ".join(matches))
+
+
+def _build_earnings_decline_tag(periodic_summary: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """정기보고서요약을 최신순으로 받아, 시간순(과거->최근)으로 비교했을 때
+    영업이익 또는 당기순이익이 흑자(양수)에서 적자(음수)로 전환된 지점이
+    있으면 태그를 반환한다. periodic_summary는 dart_service가 이미 최신순
+    (내림차순)으로 정렬해 반환하므로, 여기서 뒤집어 과거->최근 순으로 만든
+    뒤 인접한 두 보고서씩 비교한다.
+    """
+    chronological = list(reversed(periodic_summary))  # 과거 -> 최근
+
+    evidences: list[str] = []
+    for metric in ("영업이익", "당기순이익"):
+        for previous, current in zip(chronological, chronological[1:]):
+            prev_value = (previous.get("주요실적") or {}).get(metric)
+            curr_value = (current.get("주요실적") or {}).get(metric)
+            if prev_value is None or curr_value is None:
+                continue
+            if prev_value > 0 and curr_value < 0:
+                evidences.append(
+                    f"{metric} {previous.get('보고서명', '')}({prev_value:,}) -> "
+                    f"{current.get('보고서명', '')}({curr_value:,}) 흑자->적자 전환"
+                )
+
+    if not evidences:
+        return None
+    return _make_tag("실적급락형", "; ".join(evidences))
 
 
 def _build_observation(disclosures: list[dict[str, Any]]) -> str:

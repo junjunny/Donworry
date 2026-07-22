@@ -3,7 +3,7 @@ output/review.csv를 생성하는 스크립트.
 
 review.md는 표 형태이며, "뉴스검색키워드"가 비어있지 않은 행은
 "⚠️ 뉴스 확인 필요"로 눈에 띄게 표시한다.
-review.csv는 "공시흐름"/"패턴태그후보"/"뉴스검색키워드"처럼 배열/객체인
+review.csv는 "공시흐름"/"패턴태그"/"뉴스검색키워드"처럼 배열/객체인
 필드를 콤마로 구분된 문자열로 평탄화해서 저장한다.
 """
 
@@ -21,7 +21,7 @@ COLUMNS: tuple[str, ...] = (
     "결과발생일",
     "조사자",
     "공시흐름",
-    "패턴태그후보",
+    "패턴태그",
     "관찰사항",
     "핵심Trigger",
     "한줄요약",
@@ -54,7 +54,7 @@ def _flatten_record(record: dict[str, Any]) -> dict[str, str]:
         "결과발생일": str(record.get("결과발생일", "")),
         "조사자": str(record.get("조사자", "")),
         "공시흐름": _flatten_disclosures(record.get("공시흐름") or []),
-        "패턴태그후보": _flatten_tags(record.get("패턴태그후보") or []),
+        "패턴태그": _flatten_tags(record.get("패턴태그") or []),
         "관찰사항": str(record.get("관찰사항", "")),
         "핵심Trigger": str(record.get("핵심Trigger", "")),
         "한줄요약": str(record.get("한줄요약", "")),

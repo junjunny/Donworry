@@ -37,17 +37,13 @@ logger = logging.getLogger(__name__)
 
 PROMPT_VERSION = "v1.0"
 
-VALID_PATTERN_TAGS = (
-    "자금조달반복형",
-    "경영진리스크형",
-    "실적급락형",
-    "회계부실형",
-    "부정행위형",
-)
-
 # LLM 응답을 강제하는 JSON 스키마. OpenAI/Claude 모두 이 스키마의 구조화된
 # 출력 기능을 지원하므로, 코드에서 마크다운 코드블록 등을 벗겨내는 불안정한
 # 파싱을 하지 않아도 항상 이 구조의 유효한 JSON을 받는다.
+#
+# 패턴 태그는 여기서 다루지 않는다 - LLM은 공시흐름(날짜/유형/핵심내용/근거/
+# 공시번호/출처링크) 추출만 담당하고, 패턴 태그 판단은 storage_service.py가
+# 코드 로직으로 계산한다 (CLAUDE.md 핵심 원칙: LLM은 판단하지 않는다).
 _OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -70,20 +66,8 @@ _OUTPUT_SCHEMA: dict[str, Any] = {
                 "additionalProperties": False,
             },
         },
-        "패턴태그후보": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "태그": {"type": "string", "enum": list(VALID_PATTERN_TAGS)},
-                    "근거": {"type": "string"},
-                },
-                "required": ["태그", "근거"],
-                "additionalProperties": False,
-            },
-        },
     },
-    "required": ["기업명", "종목코드", "promptVersion", "공시흐름", "패턴태그후보"],
+    "required": ["기업명", "종목코드", "promptVersion", "공시흐름"],
     "additionalProperties": False,
 }
 
@@ -168,7 +152,10 @@ def analyze_ad_hoc_disclosures(
     corp_code: str,
     backend: LLMBackend | None = None,
 ) -> dict[str, Any] | None:
-    """raw_data["수시공시"]를 LLM에 입력해 공시흐름/패턴태그후보 JSON을 만든다.
+    """raw_data["수시공시"]를 LLM에 입력해 공시흐름 JSON을 만든다.
+
+    패턴 태그는 여기서 만들지 않는다 - storage_service.build_dataset_record()가
+    이 함수의 결과("공시흐름")를 입력받아 코드 로직으로 "패턴태그"를 계산한다.
 
     Args:
         raw_data: dart_service.fetch_disclosures()가 반환한 dict
@@ -203,7 +190,6 @@ def analyze_ad_hoc_disclosures(
     result["종목코드"] = corp_code
     result["promptVersion"] = PROMPT_VERSION
     result.setdefault("공시흐름", [])
-    result.setdefault("패턴태그후보", [])
     return result
 
 

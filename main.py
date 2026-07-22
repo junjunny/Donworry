@@ -60,13 +60,12 @@ def run_pipeline(
     # 3) 수시공시를 ai_service에 입력해서 결과 JSON 생성
     ai_result = ai_service.analyze_ad_hoc_disclosures(raw_data, corp_code)
     if ai_result is None:
-        logger.error("%s LLM 추출에 최종 실패했습니다. 공시흐름/패턴태그후보 없이 나머지 필드만 채웁니다.", corp_code)
+        logger.error("%s LLM 추출에 최종 실패했습니다. 공시흐름 없이 나머지 필드만 채웁니다.", corp_code)
         ai_result = {
             "기업명": raw_data.get("기업명", ""),
             "종목코드": corp_code,
             "promptVersion": ai_service.PROMPT_VERSION,
             "공시흐름": [],
-            "패턴태그후보": [],
         }
 
     # 4) storage_service로 파생 필드를 추가하고 dataset JSON 저장
