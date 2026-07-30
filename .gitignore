@@ -6,7 +6,11 @@ __pycache__/
 # 실행할 때마다 재생성되는 산출물 (raw 수집 캐시 / dataset / 리뷰 파일 / 테스트 로그)
 output/raw/*.json
 output/dataset/*.json
+output/dataset_pending/*.json
 output/dataset_test/*.json
 output/test_log.txt
 output/review.md
 output/review.csv
+
+# OpenDartReader corp_codes 캐시 (실행 시마다 날짜별로 재생성됨)
+docs_cache/

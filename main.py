@@ -26,6 +26,7 @@ VALID_RESULT_LABELS: tuple[str, ...] = (
     "거래정지",
     "주가급락-50%이상",
     "주가급락-30~50%",
+    "투자주의환기",
 )
 
 
@@ -34,6 +35,7 @@ def run_pipeline(
     reference_date: str,
     result_label: str,
     *,
+    result_source: list[str] = ("KRX",),
     use_firestore: bool = False,
     dataset_dir: Path = DATASET_DIR,
 ) -> dict[str, Any]:
@@ -43,6 +45,8 @@ def run_pipeline(
         corp_code: 종목코드 (예: '005930')
         reference_date: 기준일 'YYYY-MM-DD'
         result_label: 결과 카테고리. VALID_RESULT_LABELS 중 하나.
+        result_source: 결과("결과" 필드)의 근거 출처 목록 (예: ["KRX"], ["KRX", "DART"]).
+                       DART 공시로도 확인되면 "DART"를 포함시킨다.
         use_firestore: True면 Firestore에도 dataset을 저장한다.
         dataset_dir: dataset JSON을 저장할 디렉터리. main.py CLI는 항상 기본값인
                      output/dataset/을 쓴다. test_pipeline.py는 실제 데이터와
@@ -69,7 +73,9 @@ def run_pipeline(
         }
 
     # 4) storage_service로 파생 필드를 추가하고 dataset JSON 저장
-    record = storage_service.build_dataset_record(ai_result, raw_data, result_label, reference_date)
+    record = storage_service.build_dataset_record(
+        ai_result, raw_data, result_label, reference_date, result_source=list(result_source)
+    )
     dataset_path = storage_service.save_dataset(
         record, corp_code, reference_date, use_firestore=use_firestore, dataset_dir=dataset_dir
     )
