@@ -22,6 +22,7 @@ RAW_DIR = OUTPUT_DIR / "raw"
 DATASET_DIR = OUTPUT_DIR / "dataset"  # main.py: 사용자가 입력한 실제 케이스 저장 위치
 DATASET_PENDING_DIR = OUTPUT_DIR / "dataset_pending"  # promote_dataset.py: 검수 대기 중인 케이스 저장 위치
 DATASET_TEST_DIR = OUTPUT_DIR / "dataset_test"  # test_pipeline.py: 테스트 실행 결과 저장 위치
+REPORT_DIR = OUTPUT_DIR / "report"  # main.py: Matcher/ActionGuide/Reporter가 생성한 report.json 저장 위치
 PROMPT_DIR = BASE_DIR / "prompts"
 EXTRACTION_PROMPT_PATH = PROMPT_DIR / "extraction_prompt.md"
 TEST_LOG_PATH = OUTPUT_DIR / "test_log.txt"
@@ -32,6 +33,7 @@ RAW_DIR.mkdir(parents=True, exist_ok=True)
 DATASET_DIR.mkdir(parents=True, exist_ok=True)
 DATASET_PENDING_DIR.mkdir(parents=True, exist_ok=True)
 DATASET_TEST_DIR.mkdir(parents=True, exist_ok=True)
+REPORT_DIR.mkdir(parents=True, exist_ok=True)
 
 # --- 공통 상수 ------------------------------------------------------------
 MAX_API_RETRIES = 3  # DART / LLM 호출 실패 시 재시도 횟수

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -74,12 +75,83 @@ _MISCONDUCT_TEXT_MARKERS: tuple[str, ...] = ("분식회계", "내부회계관리
 # (흑자 유지 상태에서도) 급락으로 본다.
 _EARNINGS_DECLINE_RATIO = 0.5
 
+# DART finstate의 영업이익/당기순이익 "당기금액"은 회계연도 시작일부터의
+# 누적치다(예: 사업보고서(12월)=1~12월 누적, 분기보고서(3월)=1~3월 누적).
+# 그래서 사업보고서(전년도 12개월 누적) 바로 다음 보고서가 신규 회계연도의
+# 분기보고서(3개월 누적)면, 누적 기준이 완전히 초기화되므로 두 금액을 직접
+# 비교하면 실제로는 실적이 안정적이어도 "50% 이상 감소"처럼 보인다. 이를
+# 막기 위해 인접한 두 보고서의 회계연도(보고서명의 "(YYYY.MM)" 중 YYYY)가
+# 다르면 그 쌍은 비교하지 않는다.
+_PERIODIC_REPORT_YEAR_RE = re.compile(r"\((\d{4})\.\d{2}\)")
+
 # 소송분쟁형: dart_service가 실제로 수집하는 수시공시 유형은 "소송"뿐이라
 # (가압류/회생절차/파산은 DISCLOSURE_TYPE_PATTERNS에 아직 없어 별도 유형으로는
 # 들어오지 않는다), 아래 마커는 "소송" 유형 공시의 핵심내용ㆍ근거 텍스트
 # 검색으로 보강한다.
 _LEGAL_DISPUTE_MARKERS: tuple[str, ...] = ("소송", "가압류", "회생절차", "파산")
 _LEGAL_DISPUTE_EXCLUDE_MARKERS: tuple[str, ...] = ("계약분쟁",)
+
+# 정상기업: "위험이 없는 기업"이 아니라 "최근 6개월간 시스템이 정의한 6개
+# 위험 패턴이 모두 검출되지 않은 기업"이라는 뜻이다. 패턴태그가 조건 없이
+# 코드로 계산되므로, 이 값은 result_label로 "정상기업"이 넘어왔을 때
+# _build_pattern_tags() 결과가 실제로 비어있는지 코드가 다시 검증하는 데
+# 쓴다(호출자가 잘못 넘긴 라벨을 그대로 믿지 않는다 - CLAUDE.md 핵심 원칙).
+NORMAL_CASE_LABEL = "정상기업"
+_NORMAL_CASE_RESULT_DESCRIPTION = "최근 6개월간 시스템이 정의한 위험 패턴이 검출되지 않음"
+_NORMAL_CASE_OBSERVATION = "최근 6개월간 정의된 위험 패턴 미검출"
+
+# 관찰기업: 패턴태그는 감지됐지만 상장폐지ㆍ관리종목지정ㆍ거래정지ㆍ주가급락ㆍ
+# 투자주의환기처럼 KRX 등으로 확인되는 실제 결과는 아직 없는 기업이다.
+# "정상기업"과 정반대로, 이 라벨이 넘어왔는데 _build_pattern_tags() 결과가
+# 비어있으면(=아무 패턴도 안 잡혔으면) 코드가 거부한다 - 그 경우는
+# "정상기업"이어야 한다.
+WATCHLIST_LABEL = "관찰기업"
+_WATCHLIST_RESULT_DESCRIPTION = "패턴태그가 감지되었으나 상장폐지ㆍ관리종목지정 등 실제 결과는 확인되지 않음"
+
+# 최종 승격된 output/dataset/는 "결과" 값에 따라 정상기업/관찰기업/위험기업
+# 세 하위 폴더로 나뉜다. "정상기업"/"관찰기업"이 아닌 나머지 모든 결과값
+# (상장폐지/관리종목지정/거래정지/주가급락-50%이상/주가급락-30~50%/
+# 투자주의환기)은 KRX 등으로 확인된 실제 나쁜 결과이므로 전부 "위험기업"
+# 폴더로 묶는다("결과" 필드 자체는 원래 값 그대로 유지되고, 폴더 이름만
+# 이렇게 묶인다).
+RISK_CATEGORY_LABEL = "위험기업"
+
+
+def dataset_category(result_label: str) -> str:
+    """result_label이 저장될 output/dataset/ 하위 폴더 이름을 반환한다."""
+    if result_label == NORMAL_CASE_LABEL:
+        return NORMAL_CASE_LABEL
+    if result_label == WATCHLIST_LABEL:
+        return WATCHLIST_LABEL
+    return RISK_CATEGORY_LABEL
+
+
+# 최종분류: 패턴태그의 개수ㆍ종류와, "결과"가 실제 KRX 등으로 확인된
+# 결과인지 여부를 함께 보고 코드가 자동으로 매기는 분류다.
+#
+# ① 패턴태그 0개 -> "정상기업"
+# ② 패턴태그가 정확히 1개이고, 그 태그가 자금조달반복형 또는 실적급락형
+#    -> "관찰기업"
+# ③ 그 외 모든 경우(2개 이상, 또는 1개지만 ②에 해당하지 않는 태그)이면서
+#    "결과"가 실제로 확인된 결과(정상기업/관찰기업이 아닌, 상장폐지 등
+#    6개 라벨 중 하나)일 때만 -> "위험기업"
+# ③': ③ 조건을 만족하더라도 "결과"가 실제로 확인된 결과가 아니면(즉
+#     result_label이 "정상기업"/"관찰기업"이면, 아직 아무 실제 사건도
+#     KRX 등으로 확인되지 않았다는 뜻이므로) "위험기업"으로 격상하지 않고
+#     "관찰기업"으로 유지한다 - 패턴만으로 실제 결과가 없는 기업을
+#     "위험기업"이라고 단정하지 않는다.
+_WATCHLIST_ELIGIBLE_SINGLE_TAGS: frozenset[str] = frozenset({"자금조달반복형", "실적급락형"})
+
+
+def determine_final_classification(pattern_tags: list[dict[str, Any]], result_label: str) -> str:
+    if not pattern_tags:
+        return NORMAL_CASE_LABEL
+    if len(pattern_tags) == 1 and pattern_tags[0].get("태그") in _WATCHLIST_ELIGIBLE_SINGLE_TAGS:
+        return WATCHLIST_LABEL
+    has_confirmed_result = result_label not in (NORMAL_CASE_LABEL, WATCHLIST_LABEL)
+    if not has_confirmed_result:
+        return WATCHLIST_LABEL
+    return RISK_CATEGORY_LABEL
 
 
 def build_dataset_record(
@@ -97,10 +169,24 @@ def build_dataset_record(
         raw_data: dart_service.fetch_disclosures()가 반환한 원본 데이터
                   (정기보고서 요약을 여기서 그대로 복사해온다)
         result_label: 결과 카테고리 (상장폐지/관리종목지정/거래정지/
-                      주가급락-50%이상/주가급락-30~50%/투자주의환기 중 하나)
-        reference_date: 결과발생일 ('YYYY-MM-DD')
+                      주가급락-50%이상/주가급락-30~50%/투자주의환기/정상기업/
+                      관찰기업 중 하나). "정상기업"이면 _build_pattern_tags()
+                      결과가 비어있는지 코드로 검증하고(비어있지 않으면
+                      ValueError), 고정된 결과설명/관찰사항/핵심Trigger를
+                      채운다. "관찰기업"이면 반대로 결과가 비어있지 않은지
+                      검증하고(비어있으면 ValueError - 그 경우는 "정상기업"),
+                      고정된 결과설명만 추가하고 관찰사항/핵심Trigger/
+                      한줄요약은 실제 감지된 내용으로 채운다.
+        reference_date: 결과발생일 ('YYYY-MM-DD'). "정상기업"/"관찰기업"인
+                        경우 위험 결과가 발생한 날짜가 아니라 분석 기준일을
+                        의미한다.
         result_source: "결과"를 확인한 출처 목록 (예: ["KRX"], ["KRX", "DART"]).
                        지정하지 않으면 ["KRX"]로 둔다.
+
+    "최종분류" 필드는 determine_final_classification() 규칙으로 계산되어
+    채워진다("결과"와 값이 다를 수 있다 - 예: 패턴태그 2개 이상이라도
+    "결과"가 실제로 확인된 결과가 아니면 "위험기업"이 아니라 "관찰기업"이
+    된다).
     """
     record = dict(ai_result)
     disclosures = record.get("공시흐름", [])
@@ -111,14 +197,37 @@ def build_dataset_record(
     record["조사자"] = ""
     record["정기보고서요약"] = _build_periodic_summary(raw_data.get("정기보고서", []))
     record["패턴태그"] = _build_pattern_tags(disclosures, record["정기보고서요약"])
-    record["관찰사항"] = _build_observation(disclosures)
-    record["핵심Trigger"] = _build_key_trigger(disclosures)
-    record["한줄요약"] = _build_one_line_summary(
-        corp_name=record.get("기업명", ""),
-        result_label=result_label,
-        reference_date=reference_date,
-        observation=record["관찰사항"],
-    )
+    record["최종분류"] = determine_final_classification(record["패턴태그"], result_label)
+
+    if result_label == NORMAL_CASE_LABEL:
+        if record["패턴태그"]:
+            detected = ", ".join(tag["태그"] for tag in record["패턴태그"])
+            raise ValueError(
+                f"result_label이 '{NORMAL_CASE_LABEL}'이지만 위험 패턴이 검출되었습니다: {detected}. "
+                "정상기업 판정은 6개 위험 패턴이 모두 검출되지 않을 때만 가능합니다."
+            )
+        record["결과설명"] = _NORMAL_CASE_RESULT_DESCRIPTION
+        record["관찰사항"] = _NORMAL_CASE_OBSERVATION
+        record["핵심Trigger"] = None
+        record["한줄요약"] = _build_normal_case_summary(record.get("기업명", ""), reference_date)
+    else:
+        if result_label == WATCHLIST_LABEL:
+            if not record["패턴태그"]:
+                raise ValueError(
+                    f"result_label이 '{WATCHLIST_LABEL}'이지만 위험 패턴이 전혀 검출되지 않았습니다. "
+                    f"패턴이 없으면 '{NORMAL_CASE_LABEL}'을 사용하세요."
+                )
+            record["결과설명"] = _WATCHLIST_RESULT_DESCRIPTION
+
+        record["관찰사항"] = _build_observation(disclosures)
+        record["핵심Trigger"] = _build_key_trigger(disclosures)
+        record["한줄요약"] = _build_one_line_summary(
+            corp_name=record.get("기업명", ""),
+            result_label=result_label,
+            reference_date=reference_date,
+            observation=record["관찰사항"],
+        )
+
     record["뉴스검색키워드"] = _build_news_keywords(
         corp_name=record.get("기업명", ""),
         disclosures=disclosures,
@@ -277,6 +386,11 @@ def _build_misconduct_tag(disclosures: list[dict[str, Any]]) -> dict[str, Any] |
     return _make_tag("부정행위형", evidence, len(matches))
 
 
+def _report_year(report: dict[str, Any]) -> int | None:
+    match = _PERIODIC_REPORT_YEAR_RE.search(report.get("보고서명", ""))
+    return int(match.group(1)) if match else None
+
+
 def _build_earnings_decline_tag(periodic_summary: list[dict[str, Any]]) -> dict[str, Any] | None:
     """정기보고서요약을 시간순(과거->최근)으로 비교해 아래 중 하나라도
     확인되면 생성한다: ①영업이익 흑자->적자 ②당기순이익 흑자->적자
@@ -284,11 +398,18 @@ def _build_earnings_decline_tag(periodic_summary: list[dict[str, Any]]) -> dict[
     periodic_summary는 dart_service가 이미 최신순(내림차순)으로 정렬해
     반환하므로, 여기서 뒤집어 과거->최근 순으로 만든 뒤 인접한 두
     보고서씩 비교한다. ①과 ③은 같은 구간에서 중복 집계하지 않는다.
+
+    회계연도가 다른 두 보고서는 비교하지 않는다(_PERIODIC_REPORT_YEAR_RE
+    설명 참고 - 누적 기준이 회계연도 시작일마다 초기화되므로 직접 비교하면
+    항상 급락처럼 보인다).
     """
     chronological = list(reversed(periodic_summary))  # 과거 -> 최근
 
     evidences: list[str] = []
     for previous, current in zip(chronological, chronological[1:]):
+        if _report_year(previous) != _report_year(current):
+            continue
+
         prev_op = (previous.get("주요실적") or {}).get("영업이익")
         curr_op = (current.get("주요실적") or {}).get("영업이익")
         if prev_op is not None and curr_op is not None and prev_op > 0:
@@ -352,6 +473,10 @@ def _build_one_line_summary(corp_name: str, result_label: str, reference_date: s
     return f"{corp_name}은 {reference_date}에 {result_label} 처리되었으며, 이전 6개월간 특이 수시공시가 없었다."
 
 
+def _build_normal_case_summary(corp_name: str, reference_date: str) -> str:
+    return f"{corp_name}은 {reference_date} 기준 최근 6개월간 시스템이 정의한 위험 패턴이 검출되지 않았다."
+
+
 def _build_news_keywords(
     corp_name: str,
     disclosures: list[dict[str, Any]],
@@ -404,8 +529,12 @@ def save_dataset(
 
 
 def _save_to_json_file(record: dict[str, Any], corp_code: str, reference_date: str, dataset_dir: Path) -> Path:
-    dataset_dir.mkdir(parents=True, exist_ok=True)
-    path = dataset_dir / f"{corp_code}_{reference_date}.json"
+    # output/dataset/(실제 승격된 데이터셋)에 저장하는 경우에만 정상기업/
+    # 관찰기업/위험기업 하위 폴더로 나눈다. dataset_pending/dataset_test는
+    # 검수 전 대기열/테스트용이라 계속 평평한(flat) 구조를 유지한다.
+    target_dir = dataset_dir / dataset_category(record.get("결과", "")) if dataset_dir == DATASET_DIR else dataset_dir
+    target_dir.mkdir(parents=True, exist_ok=True)
+    path = target_dir / f"{corp_code}_{reference_date}.json"
     path.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 

@@ -14,6 +14,15 @@ analyze_ad_hoc_disclosures()의 기본 backend만 바꾸면 된다.
 현재 활성 백엔드는 OpenAI(OpenAIBackend)이다. ClaudeBackend는 인터페이스가
 실제로 여러 LLM을 지원한다는 것을 보여주는 대체 구현체로 함께 남겨둔다
 (둘 다 lazy import이므로 사용하지 않는 백엔드의 SDK 패키지가 없어도 된다).
+
+Extractive Prompt(원문 그대로만 옮기라는 지시)만으로는 hallucination을
+막을 수 없으므로, LLM 응답 직후 Validation Layer(_validate_disclosure_flow)
+를 거친다. 입력 데이터(raw_data["수시공시"])와 항목 단위로 대조해 (1)
+공시번호 존재 여부 (2) 공시일 일치 여부 (3) 공시흐름 개수가 입력 개수를
+넘지 않는지 (4) 근거가 입력 텍스트 안에 실제 있는지 (5) 존재하지 않는
+공시유형을 만들지 않았는지를 검사한다. 검증에 실패한 항목은 예외를
+던지지 않고 로그만 남긴 뒤 결과에서 제거하며, 응답 전체가 통째로
+검증에 실패하면(항목이 하나도 안 남으면) LLM을 한 번 더 호출해 재시도한다.
 """
 
 from __future__ import annotations
@@ -166,7 +175,8 @@ def analyze_ad_hoc_disclosures(
 
     Returns:
         추출된 JSON(dict). LLM 호출이 재시도 후에도 계속 실패하면 예외를
-        던지지 않고 None을 반환한다 (오류는 로그로 남긴다).
+        던지지 않고 None을 반환한다 (오류는 로그로 남긴다). "공시흐름"은
+        Validation Layer를 통과한 항목만 남는다 (검증 실패 항목은 제거).
     """
     backend = backend or OpenAIBackend()
     corp_name = raw_data.get("기업명") or ""
@@ -174,14 +184,35 @@ def analyze_ad_hoc_disclosures(
 
     prompt = _build_prompt(corp_name=corp_name, stock_code=corp_code, disclosures=disclosures)
 
-    raw_text = _call_with_retry(lambda: backend.complete(prompt), description=f"{corp_code} 수시공시 LLM 추출")
-    if raw_text is None:
-        return None
+    result: dict[str, Any] | None = None
+    for attempt in range(1, MAX_API_RETRIES + 1):
+        raw_text = _call_with_retry(lambda: backend.complete(prompt), description=f"{corp_code} 수시공시 LLM 추출")
+        if raw_text is None:
+            return None  # _call_with_retry가 이미 재시도를 다 소진한 뒤 실패한 것이므로 더 재시도해도 의미 없다
 
-    try:
-        result = json.loads(raw_text)
-    except json.JSONDecodeError as exc:
-        logger.error("%s LLM 응답이 유효한 JSON이 아닙니다, 건너뜀: %s", corp_code, exc)
+        try:
+            candidate = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            logger.error("%s LLM 응답이 유효한 JSON이 아닙니다, 건너뜀: %s", corp_code, exc)
+            return None
+
+        items = candidate.get("공시흐름", []) or []
+        validated_items = _validate_disclosure_flow(items, disclosures, corp_code)
+
+        # 원래 항목이 있었는데 전부 검증에 실패했다면(응답 자체가 통째로
+        # 못쓸 정도로 나쁜 경우), 항목만 제거하지 않고 LLM을 다시 호출해본다.
+        if items and not validated_items and attempt < MAX_API_RETRIES:
+            logger.warning(
+                "%s LLM이 반환한 공시흐름(%d건)이 검증을 전부 통과하지 못했습니다. 재시도합니다 (%d/%d).",
+                corp_code, len(items), attempt, MAX_API_RETRIES,
+            )
+            continue
+
+        candidate["공시흐름"] = validated_items
+        result = candidate
+        break
+
+    if result is None:
         return None
 
     # 기업명/종목코드/promptVersion은 이미 코드가 확정적으로 알고 있는 값이므로,
@@ -191,6 +222,79 @@ def analyze_ad_hoc_disclosures(
     result["promptVersion"] = PROMPT_VERSION
     result.setdefault("공시흐름", [])
     return result
+
+
+def _validate_disclosure_flow(
+    items: list[dict[str, Any]],
+    source_disclosures: list[dict[str, Any]],
+    corp_code: str,
+) -> list[dict[str, Any]]:
+    """LLM이 반환한 "공시흐름" 각 항목을 입력 데이터(raw_data["수시공시"])와
+    대조해 검증한다. 검증에 실패한 항목은 예외를 던지지 않고 로그만 남긴 뒤
+    결과에서 제거한다 (한 항목의 hallucination이 전체 추출을 실패시키지 않는다).
+    """
+    if len(items) > len(source_disclosures):
+        logger.warning(
+            "%s LLM이 반환한 공시흐름(%d건)이 입력 수시공시(%d건)보다 많습니다. 중복/허위 항목을 제거합니다.",
+            corp_code, len(items), len(source_disclosures),
+        )
+
+    source_by_no: dict[str, dict[str, Any]] = {}
+    for source_item in source_disclosures:
+        disclosure_no = str(source_item.get("공시번호", ""))
+        if disclosure_no:
+            source_by_no.setdefault(disclosure_no, source_item)
+
+    validated: list[dict[str, Any]] = []
+    seen_numbers: set[str] = set()
+
+    for item in items:
+        disclosure_no = str(item.get("공시번호", ""))
+        reason = _find_validation_failure(item, disclosure_no, source_by_no)
+        if reason is None and disclosure_no in seen_numbers:
+            reason = "같은 공시번호가 공시흐름에 중복으로 등장함(3: 개수 검증)"
+
+        if reason is not None:
+            logger.warning(
+                "%s LLM 추출 결과 검증 실패, 항목 제거: %s | 항목=%s",
+                corp_code, reason, {k: item.get(k) for k in ("날짜", "유형", "공시번호")},
+            )
+            continue
+
+        seen_numbers.add(disclosure_no)
+        validated.append(item)
+
+    return validated
+
+
+def _find_validation_failure(
+    item: dict[str, Any],
+    disclosure_no: str,
+    source_by_no: dict[str, dict[str, Any]],
+) -> str | None:
+    """검증 실패 사유를 문자열로 반환한다. 문제 없으면 None."""
+    # 1) 공시번호가 입력 데이터에 존재하는지
+    source = source_by_no.get(disclosure_no)
+    if source is None:
+        return f"입력 데이터에 없는 공시번호({disclosure_no!r})(1: 공시번호 검증)"
+
+    # 2) 공시일이 입력 데이터와 일치하는지
+    if item.get("날짜") != source.get("공시일"):
+        return f"공시일 불일치(LLM={item.get('날짜')!r}, 원본={source.get('공시일')!r})(2: 공시일 검증)"
+
+    # 4) 근거가 입력 텍스트(공시원문 우선, 없으면 보고서명) 안에 실제 존재하는지
+    evidence = str(item.get("근거", "")).strip()
+    source_text = f"{source.get('공시원문', '')} {source.get('보고서명', '')}"
+    if not evidence or evidence not in source_text:
+        return "근거가 입력 텍스트(공시원문/보고서명)에서 확인되지 않음(4: 근거 검증)"
+
+    # 5) 존재하지 않는 공시유형을 생성하지 않았는지 (입력의 "유형태그"에 없는 값 사용 금지)
+    allowed_types = set(source.get("유형태그", []))
+    output_types = {t for t in str(item.get("유형", "")).split("ㆍ") if t}
+    if not output_types or not output_types.issubset(allowed_types):
+        return f"입력 유형태그{sorted(allowed_types)}에 없는 유형{sorted(output_types)} 생성(5: 유형 검증)"
+
+    return None
 
 
 def _build_prompt(corp_name: str, stock_code: str, disclosures: list[dict[str, Any]]) -> str:

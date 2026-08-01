@@ -2,15 +2,26 @@
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
+.idea/
+.vscode/
+.DS_Store
 
-# 실행할 때마다 재생성되는 산출물 (raw 수집 캐시 / dataset / 리뷰 파일 / 테스트 로그)
-output/raw/*.json
-output/dataset/*.json
-output/dataset_pending/*.json
-output/dataset_test/*.json
+# 실행할 때마다 재생성되는 산출물. output/dataset/(제출용 검증 완료
+# 데이터셋: 위험기업/관찰기업/정상기업)만 Git에 포함하고, 그 외 캐시/
+# 대기열/헬스체크/테스트/리포트 산출물은 전부 제외한다.
+output/raw/
+output/dataset_pending/
+output/dataset_test/
+output/healthcheck/
+output/report/
 output/test_log.txt
 output/review.md
 output/review.csv
 
 # OpenDartReader corp_codes 캐시 (실행 시마다 날짜별로 재생성됨)
 docs_cache/
+
+# 내부 검토/감사 문서 - 제출물에는 포함하지 않는다
+review_*
+audit*

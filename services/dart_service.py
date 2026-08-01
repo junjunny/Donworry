@@ -2,6 +2,15 @@
 
 이 모듈은 절대로 LLM을 호출하지 않는다. 오직 DART 데이터만 반환한다.
 
+수시공시 각 항목에는 공시 제목(report_nm)뿐 아니라, DART "공시서류원본파일"
+API(document.xml, OpenDartReader.document())로 조회한 공시 본문 발췌
+("공시원문")도 함께 담는다. 이 API는 공시 제목이 아니라 실제 신고서
+서식(예: 대표이사변경의 "변경사유", 소송의 "청구내용", 횡령ㆍ배임의
+"사고발생내용")을 담고 있어, Analyst(ai_service.py)가 제목이 아니라 진짜
+공시 원문을 근거로 추출할 수 있게 해준다. 원문 조회가 실패하거나 문서가
+없으면 "공시원문"은 빈 문자열이 되며, 그 경우에도 파이프라인은 제목만
+가지고 계속 동작한다(Analyst 프롬프트가 제목으로 폴백한다).
+
 수시공시 유형 분류에 쓰인 키워드 패턴은 추측이 아니라, 실제 DART
 list() 응답의 report_nm 값을 콘솔에 출력해 확인한 뒤 정한 것이다
 (2026-07 기준, 전체시장/기간별 조회로 검증):
@@ -25,12 +34,18 @@ from __future__ import annotations
 import logging
 import re
 import time
+import warnings
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, TypeVar
 
 import pandas as pd
+from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
 
 from config import MAX_API_RETRIES, get_dart_client
+
+# DART 공시서류원본파일은 HTML에 가까운 XML을 반환하는데, html.parser로
+# 파싱하면 매번 이 경고가 뜬다. 의도적으로 html.parser를 쓰는 것이므로 끈다.
+warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +78,18 @@ AD_HOC_LOOKBACK_DAYS = 180  # 최근 6개월
 PERIODIC_LOOKBACK_DAYS = 365 * 2  # 최대 4개를 채우기에 충분한 조회 기간
 DART_DOCUMENT_URL = "https://dart.fss.or.kr/dsaf001/main.do?rcpNo={rcept_no}"
 
+DOCUMENT_EXCERPT_MAX_CHARS = 2000  # 공시원문 발췌 최대 길이 (LLM 입력 크기를 예측 가능하게 유지)
+# DART 공시서식 편집기가 쓰는 조건부 삽입 지시어/개행 이스케이프가, 해당
+# 필드가 비어 있을 때 원문에 그대로 노출되는 경우가 있어 정제 단계에서
+# 제거한다 (예: "◆click◆", "『...』 삽입", "&cr;", "*.dsl", "*.LCommon").
+_DOCUMENT_NOISE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"◆.*?◆"),
+    re.compile(r"『.*?』\s*삽입"),
+    re.compile(r"&cr;"),
+    re.compile(r"\S+\.dsl"),
+    re.compile(r"\S+\.LCommon"),
+)
+
 _ACCOUNT_NAMES: tuple[str, ...] = ("자산총계", "부채총계", "자본총계", "매출액", "영업이익", "당기순이익")
 
 
@@ -78,6 +105,8 @@ def fetch_disclosures(corp_code: str, reference_date: str) -> dict[str, list[dic
         DART 호출 자체가 실패하면 예외를 던지지 않고 빈 리스트를 반환한다
         (오류는 로그로 남긴다). "기업명"은 수시공시 목록 조회 응답(corp_name
         컬럼)에서 함께 얻는 DART 데이터이며, 별도의 LLM 호출은 없다.
+        "수시공시"의 각 항목에는 공시서류원본파일 API로 조회한 본문 발췌
+        "공시원문"이 포함된다 (조회 실패 시 빈 문자열).
     """
     ref = _parse_reference_date(reference_date)
 
@@ -126,6 +155,7 @@ def _fetch_ad_hoc_disclosures(corp_code: str, reference_date: date) -> tuple[str
                 "유형태그": tags,
                 "공시번호": rcept_no,
                 "출처링크": DART_DOCUMENT_URL.format(rcept_no=rcept_no),
+                "공시원문": _fetch_document_excerpt(rcept_no),
             }
         )
 
@@ -139,6 +169,31 @@ def _match_disclosure_types(title: str) -> list[str]:
         for type_name, keywords in DISCLOSURE_TYPE_PATTERNS.items()
         if any(keyword in title for keyword in keywords)
     ]
+
+
+def _fetch_document_excerpt(rcept_no: str) -> str:
+    """공시서류원본파일 API(document.xml)로 공시 본문을 조회해 정제한다.
+
+    반환된 원본은 DART 공시서식 XML/HTML이므로 태그를 제거해 순수
+    텍스트만 남기고, 서식 편집기의 조건부 삽입 지시어 잔재를 지운 뒤
+    DOCUMENT_EXCERPT_MAX_CHARS까지만 남긴다. 조회 자체가 실패하거나(문서
+    없음 등) 결과가 비어 있으면 빈 문자열을 반환한다 - 이 함수 하나의
+    실패로 해당 공시 항목 전체를 건너뛰지 않는다(제목만으로도 파이프라인은
+    계속 동작해야 하므로).
+    """
+    dart = get_dart_client()
+    xml_text = _call_with_retry(lambda: dart.document(rcept_no), description=f"{rcept_no} 공시원문 조회")
+    if not xml_text:
+        return ""
+
+    text = " ".join(BeautifulSoup(xml_text, "html.parser").get_text(separator=" ", strip=True).split())
+    for pattern in _DOCUMENT_NOISE_PATTERNS:
+        text = pattern.sub(" ", text)
+    text = " ".join(text.split())
+
+    if len(text) > DOCUMENT_EXCERPT_MAX_CHARS:
+        text = text[:DOCUMENT_EXCERPT_MAX_CHARS] + "…"
+    return text
 
 
 # --- 정기보고서 ----------------------------------------------------------

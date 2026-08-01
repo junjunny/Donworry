@@ -1,6 +1,7 @@
 OpenDartReader
 python-dotenv
 pandas
+beautifulsoup4
 openai
 anthropic
 google-cloud-firestore

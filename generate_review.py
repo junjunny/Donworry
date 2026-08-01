@@ -39,7 +39,10 @@ def generate() -> None:
 
 def _load_records() -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
-    for path in sorted(DATASET_DIR.glob("*.json")):
+    # output/dataset/ 아래 정상기업/관찰기업/위험기업 세 하위 폴더를 모두
+    # 포함해 재귀적으로 찾는다 (rglob은 하위 폴더가 없는 과거 평평한(flat)
+    # 구조에서도 동일하게 동작한다).
+    for path in sorted(DATASET_DIR.rglob("*.json")):
         try:
             records.append(json.loads(path.read_text(encoding="utf-8")))
         except json.JSONDecodeError as exc:

@@ -5,9 +5,12 @@ output/dataset/으로 승격(이동)시키는 스크립트.
 1) "조사자" 필드가 존재하지 않으면 이동을 중단한다.
 2) "조사자" 필드가 빈 문자열("")이면 이동을 중단한다.
 3) "패턴태그" 배열이 비어있으면 경고만 출력하고, 계속 진행할지(Y/N)를
-   사용자에게 확인한다.
-검사를 통과한 파일만 output/dataset/으로 이동하며, 하나 이상 이동에
-성공하면 review.md/review.csv를 다시 생성한다.
+   사용자에게 확인한다. 단, "결과"가 "정상기업"이면 패턴태그가 비어있는
+   것이 정상적인 판정 결과이므로 경고하지 않는다.
+검사를 통과한 파일은 output/dataset/ 아래 "결과" 값에 따라 정상기업/
+관찰기업/위험기업 세 하위 폴더 중 하나로 이동한다
+(storage_service.dataset_category() 참고). 하나 이상 이동에 성공하면
+review.md/review.csv를 다시 생성한다.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from typing import Any
 
 import generate_review
 from config import DATASET_DIR, DATASET_PENDING_DIR
+from services import storage_service
 
 
 def promote_all(filenames: list[str] | None = None, *, assume_yes: bool = False) -> int:
@@ -85,13 +89,14 @@ def _promote_one(path: Path, *, assume_yes: bool) -> bool:
         return False
 
     pattern_tags = record.get("패턴태그") or []
-    if not pattern_tags:
+    if not pattern_tags and record.get("결과") != storage_service.NORMAL_CASE_LABEL:
         print(f"[경고] {path.name}: 패턴태그가 비어있습니다.")
         if not _confirm(f"{path.name}을(를) 계속 진행하시겠습니까? (Y/N): ", assume_yes=assume_yes):
             print(f"[건너뜀] {path.name}: 사용자가 진행을 취소했습니다.")
             return False
 
-    destination = DATASET_DIR / path.name
+    destination = DATASET_DIR / storage_service.dataset_category(record.get("결과", "")) / path.name
+    destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.exists():
         if not _confirm(f"{destination}이(가) 이미 존재합니다. 덮어쓰시겠습니까? (Y/N): ", assume_yes=assume_yes):
             print(f"[건너뜀] {path.name}: 기존 파일을 덮어쓰지 않기로 했습니다.")

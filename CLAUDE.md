@@ -10,10 +10,12 @@ DART 공시 데이터 기반, 미래에셋 고객이 보유한 종목의 위험 
 - 숫자 점수 대신, 실제 과거 유사 사례를 비교해서 보여준다.
 
 ## 아키텍처
-Collector(DART수집+포트폴리오연동) → Classifier(유형분류) →
-Analyst(LLM, 추출전용) → Risk Reasoning Engine(DNA Dataset
-매칭 → 실패시 조건부 로직 폴백) → Retriever(교차검증) →
-Reporter(사례+설명 출력)
+Collector(DART수집, dart_service.py) → Analyst(LLM, 추출전용,
+ai_service.py) → Risk Reasoning Engine(패턴태그·최종분류를 코드
+규칙으로 계산, storage_service.py) → Human Validation(조사자 검수,
+promote_dataset.py) → Retriever(DNA Dataset인 output/dataset/에서
+유사사례 검색, matcher.py) → Action Guide(action_guide.py) →
+Reporter(사례+설명 출력, reporter.py)
 
 ## 기술 스택
 Next.js / Firebase Functions / Firestore / DART API
