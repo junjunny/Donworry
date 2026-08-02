@@ -110,7 +110,8 @@ def _promote_one(path: Path, *, assume_yes: bool) -> bool:
 
     print(
         f"[승격 완료] 파일명: {path.name} | 조사자: {investigator} | "
-        f"결과: {record.get('결과', '')} | 패턴태그 개수: {len(pattern_tags)}"
+        f"결과: {record.get('결과', '')} | 최종분류: {record.get('최종분류', '')} | "
+        f"패턴태그 개수: {len(pattern_tags)}"
     )
     return True
 

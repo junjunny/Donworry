@@ -94,6 +94,13 @@ def _run_test() -> None:
 
     print(f"\n저장 위치: {result['dataset_path']}")
 
+    if result["report"] is not None:
+        alerts = result["report"].get("alerts", [])
+        if alerts:
+            print(f"\nAlert {len(alerts)}건 발생:")
+            for alert in alerts:
+                print(f"  [{alert['AlertLevel']}] {alert['Event']} - {alert['Reason']}")
+
 
 if __name__ == "__main__":
     main()

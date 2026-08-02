@@ -1,7 +1,7 @@
 """ai_service가 반환한 JSON에 코드로 계산한 파생 필드를 추가하고 저장한다.
 
 LLM은 호출하지 않는다. 모든 파생 필드는 코드 로직만으로 계산한다
-(CLAUDE.md 핵심 원칙: 위험도/요약 판단은 항상 코드가 내린다).
+(핵심 설계원칙: 위험도/요약 판단은 항상 코드가 내린다).
 """
 
 from __future__ import annotations
@@ -95,7 +95,7 @@ _LEGAL_DISPUTE_EXCLUDE_MARKERS: tuple[str, ...] = ("계약분쟁",)
 # 위험 패턴이 모두 검출되지 않은 기업"이라는 뜻이다. 패턴태그가 조건 없이
 # 코드로 계산되므로, 이 값은 result_label로 "정상기업"이 넘어왔을 때
 # _build_pattern_tags() 결과가 실제로 비어있는지 코드가 다시 검증하는 데
-# 쓴다(호출자가 잘못 넘긴 라벨을 그대로 믿지 않는다 - CLAUDE.md 핵심 원칙).
+# 쓴다(호출자가 잘못 넘긴 라벨을 그대로 믿지 않는다 - 핵심 설계원칙).
 NORMAL_CASE_LABEL = "정상기업"
 _NORMAL_CASE_RESULT_DESCRIPTION = "최근 6개월간 시스템이 정의한 위험 패턴이 검출되지 않음"
 _NORMAL_CASE_OBSERVATION = "최근 6개월간 정의된 위험 패턴 미검출"

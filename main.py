@@ -63,7 +63,7 @@ def run_pipeline(
                        DART 공시로도 확인되면 "DART"를 포함시킨다.
         use_firestore: True면 Firestore에도 dataset을 저장한다.
         dataset_dir: dataset JSON을 저장할 디렉터리. 기본값은 Human Validation
-                     대기열인 output/dataset_pending/이다 (CLAUDE.md 원칙: 새
+                     대기열인 output/dataset_pending/이다 (핵심 설계원칙: 새
                      케이스는 검수를 거쳐야 output/dataset/에 들어간다).
                      main.py CLI에서 --direct-dataset을 쓰면 output/dataset/에
                      직접 저장하도록 config.DATASET_DIR을 넘긴다. test_pipeline.py는

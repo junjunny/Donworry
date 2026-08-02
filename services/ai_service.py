@@ -52,7 +52,7 @@ PROMPT_VERSION = "v1.0"
 #
 # 패턴 태그는 여기서 다루지 않는다 - LLM은 공시흐름(날짜/유형/핵심내용/근거/
 # 공시번호/출처링크) 추출만 담당하고, 패턴 태그 판단은 storage_service.py가
-# 코드 로직으로 계산한다 (CLAUDE.md 핵심 원칙: LLM은 판단하지 않는다).
+# 코드 로직으로 계산한다 (핵심 설계원칙: LLM은 판단하지 않는다).
 _OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
