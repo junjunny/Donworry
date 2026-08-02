@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from config import DATASET_DIR, DATASET_PENDING_DIR, RAW_DIR, REPORT_DIR
-from services import action_guide, ai_service, dart_service, matcher, reporter, storage_service
+from services import action_guide, ai_service, alert_service, dart_service, matcher, reporter, storage_service
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +74,8 @@ def run_pipeline(
         {"raw_path", "raw_data", "raw_reused", "record", "dataset_path",
          "report", "report_path"}. report/report_path는 Matcher/Action
         Guide/Reporter 단계가 실패하면 None이 된다 (dataset 구축 결과는
-        영향받지 않는다).
+        영향받지 않는다). report가 생성되면 report["alerts"]에 Alert
+        Service(CEP)가 만든 알림 목록도 포함된다.
     """
     if result_label not in VALID_RESULT_LABELS:
         raise ValueError(f"resultLabel은 {VALID_RESULT_LABELS} 중 하나여야 합니다: {result_label!r}")
@@ -127,12 +128,27 @@ def run_pipeline(
 
 def _build_report(current_data: dict[str, Any]) -> dict[str, Any]:
     """Risk Engine이 만든 record(currentData)를 Matcher -> Action Guide ->
-    Reporter 순서로 통과시켜 최종 report를 만든다."""
+    Reporter 순서로 통과시켜 최종 report를 만들고, Alert Service(CEP)까지
+    실행해 report["alerts"]에 담는다.
+
+    reporter.generateReport()의 반환값(요약/해설/유사사례/행동가이드)에는
+    alert_service가 필요로 하는 공시흐름ㆍ패턴태그ㆍ정기보고서요약이 없으므로
+    (사람이 읽는 리포트용으로 축약된 형태), alert_service에는 reporter의
+    반환값이 아니라 current_data(Risk Engine 원본 record)와 guide를 그대로
+    넘긴다."""
     pattern_tags = [tag.get("태그", "") for tag in current_data.get("패턴태그", [])]
 
     similar_cases = matcher.findSimilarCases(current_data)
     guide = action_guide.generateActionGuide(pattern_tags)
-    return reporter.generateReport(current_data, similar_cases, guide)
+    report = reporter.generateReport(current_data, similar_cases, guide)
+    report["alerts"] = alert_service.generateAlert({
+        "기업명": current_data.get("기업명", ""),
+        "공시흐름": current_data.get("공시흐름", []),
+        "패턴태그": pattern_tags,
+        "정기보고서요약": current_data.get("정기보고서요약", []),
+        "행동가이드": guide,
+    })
+    return report
 
 
 def _save_report(report: dict[str, Any], corp_code: str, reference_date: str) -> Path:
@@ -199,3 +215,8 @@ if __name__ == "__main__":
     print(f"저장 위치: {result['dataset_path']}")
     if result["report_path"] is not None:
         print(f"리포트 저장 위치: {result['report_path']}")
+        alerts = (result["report"] or {}).get("alerts", [])
+        if alerts:
+            print(f"Alert {len(alerts)}건 발생:")
+            for alert in alerts:
+                print(f"  [{alert['AlertLevel']}] {alert['Event']} - {alert['Reason']}")
